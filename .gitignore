@@ -1,8 +1,0 @@
-__pycache__/
-*.pyc
-build/
-injector
-capturer
-*.o
-*.swp
-.DS_Store
