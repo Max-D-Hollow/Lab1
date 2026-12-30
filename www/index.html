@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="theme-color" content="#0b0d10">
+<link rel="icon" type="image/svg+xml" href="/static/logo.svg">
+<link rel="apple-touch-icon" href="/static/logo.svg">
+<title>Lab1 · Escritorio remoto</title>
+<style>
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body {
+    margin: 0; padding: 0; height: 100%; overflow: hidden; position: fixed; inset: 0;
+    background: #000; color: #f2f4f6;
+    font-family: -apple-system, BlinkMacSystemFont, system-ui, "Segoe UI", Roboto, sans-serif;
+    overscroll-behavior: none; touch-action: none;
+  }
+  #stage {
+    position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+    background: #000; overflow: hidden;
+  }
+  #zoomwrap { transform-origin: 0 0; will-change: transform; }
+  #screen {
+    display: block; background: #000; touch-action: none;
+    cursor: none; /* el cursor visible es el remoto */
+    border-radius: 4px;
+  }
+  .glass {
+    background: rgba(28,30,34,.52);
+    -webkit-backdrop-filter: blur(22px) saturate(180%);
+    backdrop-filter: blur(22px) saturate(180%);
+    border: 1px solid rgba(255,255,255,.16);
+    box-shadow: 0 10px 34px rgba(0,0,0,.42), inset 0 1px 0 rgba(255,255,255,.10);
+  }
+  #bar {
+    position: absolute; left: 50%; transform: translateX(-50%);
+    bottom: calc(12px + env(safe-area-inset-bottom));
+    display: flex; gap: 6px; align-items: center; padding: 7px 8px;
+    border-radius: 999px;
+    transition: opacity .25s, transform .25s; max-width: calc(100vw - 16px);
+    flex-wrap: wrap; justify-content: center; z-index: 10;
+  }
+  #bar.hidden { opacity: 0; pointer-events: none; transform: translateX(-50%) translateY(10px); }
+  #bar .tag {
+    font-size: 10px; font-weight: 700; letter-spacing: .14em; color: rgba(255,255,255,.55);
+    padding: 0 3px 0 7px; user-select: none;
+  }
+  #bar button, #bar select {
+    appearance: none; border: 1px solid rgba(255,255,255,.14); background: rgba(255,255,255,.09);
+    color: #f2f4f6; border-radius: 999px; min-height: 42px; padding: 0 14px;
+    font-size: 13px; font-weight: 550; font-family: inherit; cursor: pointer;
+    transition: background .15s, transform .1s;
+  }
+  #bar button:hover, #bar select:hover { background: rgba(255,255,255,.16); }
+  #bar button:active, #bar button.active { background: #0a84ff; border-color: rgba(255,255,255,.25); color: #fff; }
+  #bar select option { background: #22252a; color: #f2f4f6; }
+  #statusdot {
+    width: 9px; height: 9px; border-radius: 50%; background: #8a8f98; flex: none; margin: 0 3px;
+  }
+  #statusdot.ok { background: #30d158; box-shadow: 0 0 8px rgba(48,209,88,.8); }
+  #statusdot.warn { background: #ff9f0a; box-shadow: 0 0 8px rgba(255,159,10,.8); }
+  /* Pildora minima redonda: unico testigo cuando la barra esta oculta */
+  #handle {
+    position: absolute; right: calc(12px + env(safe-area-inset-right));
+    bottom: calc(12px + env(safe-area-inset-bottom)); z-index: 10;
+    width: 42px; height: 42px; border-radius: 50%;
+    display: flex; align-items: center; justify-content: center; cursor: pointer;
+    user-select: none;
+  }
+  #handle .odot { width: 9px; height: 9px; border-radius: 50%; background: rgba(48,209,88,.9); box-shadow: 0 0 7px rgba(48,209,88,.7); }
+  #handle:active { transform: scale(.92); }
+  #handle.hidden { display: none; }
+  #stats {
+    position: absolute; top: calc(10px + env(safe-area-inset-top)); left: 10px; z-index: 10;
+    padding: 10px 14px; border-radius: 16px; font-size: 12.5px; line-height: 1.55;
+    white-space: pre; color: rgba(242,244,246,.92);
+  }
+  #stats.hidden { display: none; }
+  #hint {
+    position: absolute; left: 50%; top: 50%; transform: translate(-50%,-50%); z-index: 11;
+    padding: 20px 24px; border-radius: 22px; text-align: center; max-width: min(88vw, 440px);
+    font-size: 14.5px; line-height: 1.5;
+  }
+  #hint.hidden { display: none; }
+  #hint b { color: #ff453a; }
+  #hint .dim { color: rgba(242,244,246,.55); font-size: 12.5px; }
+  #hint .hint-logo { display: block; width: 64px; height: 64px; margin: 0 auto 10px; }
+  #hint .hint-brand { font-size: 17px; font-weight: 700; letter-spacing: .04em; margin-bottom: 4px; }
+  #hint .hint-by { font-size: 11px; letter-spacing: .08em; text-transform: uppercase; color: rgba(242,244,246,.5); margin-top: 6px; }
+  #kbd { position: absolute; left: -9999px; top: 0; width: 10px; height: 10px; opacity: 0; }
+  @media (pointer: coarse) {
+    #btnPointerLock { display: none; }
+    #bar button { min-height: 48px; font-size: 14px; }
+  }
+</style>
+</head>
+<body>
+  <div id="stage">
+    <div id="zoomwrap"><canvas id="screen" width="1920" height="1080"></canvas></div>
+  </div>
+  <div id="stats" class="glass hidden"></div>
+  <div id="bar" class="glass">
+    <span class="tag">LAB1</span>
+    <span id="statusdot"></span>
+    <button id="btnFull" title="Pantalla completa">⛶</button>
+    <button id="btnStats" title="Estadísticas">DATOS</button>
+    <button id="btnPointerLock" title="Bloqueo de puntero (ratón relativo)">🎯</button>
+    <button id="btnKbd" title="Teclado en pantalla">⌨️</button>
+    <button id="btnClip" title="Sincronizar portapapeles">📋</button>
+    <button id="btnMin" title="Ocultar barra (F9 o la píldora para volver)">Ocultar</button>
+  </div>
+  <div id="handle" class="glass" title="Mostrar controles (F9)"><span class="odot"></span></div>
+  <div id="hint" class="glass">
+    <img class="hint-logo" src="/static/logo.svg" alt="">
+    <div class="hint-brand">Lab1</div>
+    <div>Conectando con Lab1…</div>
+    <div class="hint-by">Developed by Max.D.Hollow</div>
+  </div>
+  <input id="kbd" type="text" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" aria-label="Teclado">
+
+  <script src="/static/app.js?v=20261223c"></script>
+</body>
+</html>

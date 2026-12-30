@@ -1,0 +1,233 @@
+#!/usr/bin/env bash
+# remotelab — enciende o apaga Lab1, el escritorio remoto de esta máquina.
+# Lab1: Hyprland real en el navegador (H.264/WebCodecs o JPEG), vía Tailscale.
+# wayvnc + noVNC quedan como fallback clásico en los puertos de siempre.
+# Este script NO abre puertos ni toca el firewall.
+set -euo pipefail
+
+export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+export DBUS_SESSION_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS:-unix:path=${XDG_RUNTIME_DIR}/bus}"
+
+VNC_PORT="5900"
+WEB_PORT="6080"
+LAB1_PORT="${LAB1_PORT:-6090}"
+WAYVNC="wayvnc.service"
+NOVNC="novnc.service"
+LAB1="lab1.service"
+CONFIG_FILE="${HOME}/.config/lab1/config.json"
+TOKEN_FILE="${HOME}/.config/lab1/token"
+LAB1_TARGET="http://127.0.0.1:${LAB1_PORT}"
+
+cfg_value() {
+    python3 - "$CONFIG_FILE" "$1" <<'PY' 2>/dev/null || true
+import json, sys
+try:
+    v = json.load(open(sys.argv[1])).get(sys.argv[2], "")
+except Exception:
+    v = ""
+print(v if isinstance(v, str) else "")
+PY
+}
+
+# Hostname público del tailnet: LAB1_TS_HOST, config.json (ts_host) o
+# tailscale status. Nunca se lleva incrustado en el repositorio.
+tailscale_host() {
+    local host="${LAB1_TS_HOST:-}"
+    [[ -z "$host" ]] && host="$(cfg_value ts_host)"
+    if [[ -z "$host" ]] && command -v tailscale >/dev/null 2>&1; then
+        host="$(tailscale status --json 2>/dev/null | python3 -c '
+import json, sys
+try:
+    print((json.load(sys.stdin).get("Self", {}).get("DNSName") or "").rstrip("."))
+except Exception:
+    print("")
+' 2>/dev/null || true)"
+    fi
+    printf '%s' "$host"
+}
+
+TS_HOST="$(tailscale_host)"
+TOKEN_FILE="${HOME}/.config/lab1/token"
+token() { cat "$TOKEN_FILE" 2>/dev/null || echo ""; }
+URL="https://${TS_HOST}/?k=$(token)"
+
+unit_state() {
+    systemctl --user is-active "$1" 2>/dev/null || true
+}
+
+serve_activo() {
+    [[ -n "$TS_HOST" ]] && tailscale serve status 2>/dev/null | grep -q "$TS_HOST"
+}
+
+# Un contenedor Docker puede haber cambiado el destino del serve. Comprobar
+# el target real, no solo que exista una configuración para nuestro hostname.
+serve_ok() {
+    tailscale serve status --json 2>/dev/null | grep -q "$LAB1_TARGET"
+}
+
+comprobar_systemd() {
+    if ! systemctl --user list-units >/dev/null 2>&1; then
+        echo "Error: el manager de systemd de usuario no está disponible." >&2
+        echo "Ejecuta esto desde una sesión de usuario de esta máquina." >&2
+        exit 1
+    fi
+}
+
+sesiones() {
+    if [[ "$(unit_state "$LAB1")" != "active" ]]; then
+        echo "  Sesiones: Lab1 parado, sin sesiones."
+        return
+    fi
+    local tmp
+    tmp="$(mktemp)"
+    if ! curl -s -m 3 -H "X-Lab1-Token: $(token)" "http://127.0.0.1:${LAB1_PORT}/_/status.json" > "$tmp" 2>/dev/null; then
+        echo "  Sesiones: sin respuesta del admin de Lab1."
+        rm -f "$tmp"
+        return
+    fi
+    python3 - "$tmp" <<'PY'
+import json, sys
+try:
+    d = json.load(open(sys.argv[1]))
+except Exception:
+    print("  Sesiones: respuesta ilegible"); raise SystemExit
+clients = d.get("clients", [])
+if not clients:
+    print("  Sesiones: ninguna abierta ahora mismo.")
+else:
+    print(f"  Sesiones abiertas ({len(clients)}):")
+    for c in clients:
+        rol = "CONTROLADOR" if c.get("controller") else "lectura"
+        print(f"    #{c['id']} {c.get('label','?')} desde {c.get('ip','?')} hace {c.get('connected_s',0)}s"
+              f" · {rol} · {c.get('mode','?')} {c.get('quality','?')}"
+              f" · {c.get('fps',0)} fps · {c.get('kbps',0)} kbps")
+rej = d.get("rejected", [])
+if rej:
+    print("  Intentos NO autorizados recientes:")
+    for r in rej[-5:]:
+        print(f"    {r.get('time','?')} {r.get('ip','?')} ({r.get('reason','')}) UA: {r.get('ua','')[:60]}")
+PY
+    rm -f "$tmp"
+}
+
+estado() {
+    local l w n s
+    l="$(unit_state "$LAB1")"
+    w="$(unit_state "$WAYVNC")"
+    n="$(unit_state "$NOVNC")"
+    if serve_ok; then
+        s="active (Lab1)"
+    elif serve_activo; then
+        s="destino ajeno"
+    else
+        s="inactive"
+    fi
+    if [[ "$l" == "active" && "$s" == "active (Lab1)" ]]; then
+        echo "Escritorio remoto (Lab1): ENCENDIDO"
+    else
+        echo "Escritorio remoto (Lab1): APAGADO"
+    fi
+    printf '  lab1   : %s\n  wayvnc : %s\n  noVNC  : %s\n  Serve  : %s\n' "$l" "$w" "$n" "$s"
+    if [[ "$l" == "active" ]]; then
+        if [[ -n "$TS_HOST" ]]; then
+            echo "  Enlace Lab1 : $URL"
+        else
+            echo "  Enlace Lab1 : sin hostname de Tailscale (define ts_host en config.json)"
+        fi
+    fi
+    sesiones
+    echo "  Sesión : la misma de Hyprland (Virtual-1); no se crea otra."
+    echo "  Red    : solo Tailscale (${TS_HOST}). Ningún puerto abierto al exterior."
+}
+
+esperar_puerto() {
+    local puerto="$1" i
+    for i in {1..25}; do
+        ss -tln 2>/dev/null | grep -q ":${puerto} " && return 0
+        sleep 0.2
+    done
+    return 1
+}
+
+encender() {
+    systemctl --user start "$LAB1"
+    esperar_puerto "$LAB1_PORT" || echo "Aviso: Lab1 tarda en escuchar en ${LAB1_PORT}." >&2
+    systemctl --user start "$WAYVNC" 2>/dev/null || true
+    esperar_puerto "$VNC_PORT" || true
+    systemctl --user start "$NOVNC" 2>/dev/null || true
+    if ! serve_ok; then
+        # Quitar cualquier configuración previa en 443 (p. ej. la de un
+        # contenedor Docker o el noVNC clasico) y dejar la nuestra de Lab1.
+        sudo -n tailscale serve --https=443 off >/dev/null 2>&1 || true
+        if ! sudo -n tailscale serve --bg "$LAB1_TARGET" >/dev/null 2>&1; then
+            echo "Aviso: no se pudo activar Tailscale Serve; la URL HTTPS no funcionará." >&2
+        fi
+    fi
+    sleep 1
+    estado
+}
+
+apagar() {
+    if serve_activo; then
+        sudo -n tailscale serve --https=443 off >/dev/null 2>&1 || true
+    fi
+    systemctl --user stop "$NOVNC" 2>/dev/null || true
+    systemctl --user stop "$WAYVNC" 2>/dev/null || true
+    systemctl --user stop "$LAB1" 2>/dev/null || true
+    estado
+}
+
+expulsar() {
+    local id="${1:-}"
+    if [[ -z "$id" ]]; then
+        echo "Uso: remotelab kick <id-sesion>" >&2
+        exit 2
+    fi
+    if [[ "$(unit_state "$LAB1")" != "active" ]]; then
+        echo "Lab1 esta parado." >&2
+        exit 1
+    fi
+    curl -s -m 3 -X POST -H "X-Lab1-Token: $(token)" -H "Content-Type: application/json" \
+        -d "{\"id\": $id}" "http://127.0.0.1:${LAB1_PORT}/_/kick"
+    echo
+    sesiones
+}
+
+ayuda() {
+    cat <<EOF
+remotelab — control del escritorio remoto Lab1 (solo Tailscale)
+
+Uso: remotelab [orden]
+
+  on        Enciende Lab1 + fallback noVNC + Tailscale Serve y muestra el enlace
+  off       Apaga todo, incluido el proxy HTTPS
+  status    Estado, enlaces y sesiones/dispositivos conectados (por defecto)
+  clients   Solo las sesiones abiertas y los intentos no autorizados
+  kick <id> Expulsa la sesion de navegador indicada en el status
+  url       Muestra el enlace de Lab1, valido para todos los navegadores
+  restart   Reinicia el escritorio remoto
+  help      Muestra esta ayuda
+
+Enlace Lab1 (cualquier navegador moderno en el tailnet):
+  ${TS_HOST:+$URL}${TS_HOST:-Define ts_host en ~/.config/lab1/config.json}
+
+Lab1 arranca solo con la sesion grafica (systemd --user lab1.service).
+Ejemplos:
+  remotelab on
+  remotelab status
+  remotelab kick 2
+EOF
+}
+
+comprobar_systemd
+case "${1:-status}" in
+    on)      encender ;;
+    off)     apagar ;;
+    status)  estado ;;
+    clients) sesiones ;;
+    kick)    expulsar "${2:-}" ;;
+    url)     echo "$URL" ;;
+    restart) apagar; encender ;;
+    help|-h|--help) ayuda ;;
+    *)       echo "Orden desconocida: $1" >&2; ayuda; exit 2 ;;
+esac

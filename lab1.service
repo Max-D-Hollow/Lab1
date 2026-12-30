@@ -1,0 +1,16 @@
+[Unit]
+Description=Lab1 escritorio remoto para navegador (Hyprland, solo loopback + Serve)
+PartOf=graphical-session.target
+After=graphical-session-pre.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 %h/lab1/server.py
+ExecStartPost=-/usr/bin/sudo -n /usr/bin/tailscale serve --bg http://127.0.0.1:6090
+ExecStopPost=-/usr/bin/sudo -n /usr/bin/tailscale serve --https=443 off
+Restart=on-failure
+RestartSec=3
+Environment=PYTHONUNBUFFERED=1
+
+[Install]
+WantedBy=graphical-session.target

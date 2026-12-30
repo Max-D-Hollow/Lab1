@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-label="Lab1">
+  <defs>
+    <linearGradient id="lab1-accent" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#4db2ff"/>
+      <stop offset="1" stop-color="#0a84ff"/>
+    </linearGradient>
+  </defs>
+  <rect x="6" y="6" width="244" height="244" rx="60" fill="#0b0d10" stroke="#2a3340" stroke-width="4"/>
+  <path d="M84 76v104h52" fill="none" stroke="#f2f4f6" stroke-width="20" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M152 96l22-20v104" fill="none" stroke="url(#lab1-accent)" stroke-width="20" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="202" cy="78" r="12" fill="#30d158"/>
+</svg>
